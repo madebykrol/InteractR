@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,15 +18,14 @@ public interface INotificationInlet
     /// <summary>
     /// Opens the inlet to start receiving messages from the broker.
     /// </summary>
+    /// <param name="addresses">The list of notification addresses to subscribe to</param>
     /// <param name="ingress">Callback function to deliver received messages to the Hub</param>
     /// <param name="cancellationToken">Cancellation token to stop the inlet</param>
-    /// <param name="strategy">Strategy for processing messages (Sequential or Parallel)</param>
     /// <returns>Task that completes when the inlet is closed</returns>
     /// <remarks>
     /// When developing out-of-process inlets the ignress-lambda should be stored so that it can be recreated in case of broker restarts or outages.
     /// </remarks>
-    Task Open(Func<NotificationEnvelope, Task<EInletResponse>> ingress, CancellationToken cancellationToken = default,
-        EProcessingStrategy strategy = EProcessingStrategy.Sequential);
+    Task Open(IReadOnlyList<NotificationAddress> addresses, Func<NotificationEnvelope, Task<EInletResponse>> ingress, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -39,7 +39,13 @@ public enum EInletResponse
     Ack,
     
     /// <summary>
-    /// Message processing failed, reject/nack to broker for retry or dead-letter
+    /// Message processing failed, nack to broker for retry or dead-letter
     /// </summary>
-    Nack
+    Nack,
+    
+    /// <summary>
+    /// Message processing rejected, no action needed by broker. Message won't be retried.
+    /// </summary>
+    Reject
+    
 }

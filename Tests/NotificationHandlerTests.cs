@@ -23,7 +23,7 @@ public class NotificationHandlerTests
     {
         _resolver = new SelfContainedResolver();
         _logger = Substitute.For<ILogger<Hub>>();
-        _hub = new Hub(_resolver, _resolver.NotificationTypeRegistry, new HubOptions(), _logger);
+        _hub = new Hub(_resolver, _resolver.NotificationTypeRegistry, new NotificationMetaDataMap(), new HubOptions(), _logger);
     }
 
     #region Basic Handler Execution
@@ -259,7 +259,7 @@ public class NotificationHandlerTests
             .Returns<Task<ENotificationResponse>>(x => throw new InvalidOperationException("Handler error"));
         _resolver.Register(handler);
 
-        var ex = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await _hub.Publish(new MockNotification()));
 
         Assert.That(ex.Message, Is.EqualTo("Handler error"));

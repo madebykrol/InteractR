@@ -31,7 +31,7 @@ public class HubTests
         _handlerRegistrator = resolver;
         _logger = Substitute.For<ILogger<Hub>>();
 
-        _hub = new Hub(resolver, resolver.NotificationTypeRegistry, new HubOptions(), _logger);
+        _hub = new Hub(resolver, resolver.NotificationTypeRegistry, new NotificationMetaDataMap(), new HubOptions(), _logger);
         _interactorHub = _hub;
     }
 
@@ -233,6 +233,43 @@ public class HubTests
         await _interactorHub.Publish(new MockNotification());
 
         await handler.Received(1).Handle(Arg.Any<MockNotification>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void DispatchPendingNotifications_PropagatesRequestedCancellationFromHandler()
+    {
+        var resolver = Substitute.For<IResolver>();
+        var inbox = Substitute.For<IInbox>();
+        var typeRegistry = new NotificationSubscriptionRegistry();
+        var cancellationSource = new CancellationTokenSource();
+        cancellationSource.Cancel();
+
+        var address = typeRegistry.ResolveAddress(typeof(MockNotification));
+        var envelope = new NotificationEnvelope
+        {
+            MessageId = "cancelled-message",
+            Subject = address.Subject,
+            Topic = address.Topic,
+            Payload = "{}"
+        };
+
+        var handler = Substitute.For<INotificationHandler<MockNotification>>();
+        handler.Handle(Arg.Any<MockNotification>(), cancellationSource.Token)
+            .Returns(_ => Task.FromException<ENotificationResponse>(
+                new OperationCanceledException(cancellationSource.Token)));
+
+        resolver.ResolveNotificationInbox().Returns(inbox);
+        resolver.ResolveHandlersForNotification<MockNotification>()
+            .Returns(new INotificationHandler<MockNotification>[] { handler });
+        inbox.GetPendingCount(Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        inbox.Receive(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<NotificationEnvelope>>(new[] { envelope }));
+
+        var hub = new Hub(resolver, typeRegistry, new NotificationMetaDataMap(), new HubOptions(), _logger);
+        hub.RegisterHandler<MockNotification, INotificationHandler<MockNotification>>();
+
+        Assert.ThrowsAsync<OperationCanceledException>(
+            async () => await hub.DispatchPendingNotifications(cancellationSource.Token));
     }
 
     [Test]
@@ -482,9 +519,9 @@ public class HubTests
             _messageId = messageId;
         }
 
-        public async Task Open(Func<NotificationEnvelope, Task<EInletResponse>> ingress, CancellationToken cancellationToken = default, EProcessingStrategy strategy = EProcessingStrategy.Sequential)
+        public async Task Open(IReadOnlyList<NotificationAddress> addresses, Func<NotificationEnvelope, Task<EInletResponse>> ingress, CancellationToken cancellationToken = default)
         {
-            var registry = new NotificationTypeRegistry();
+            var registry = new NotificationSubscriptionRegistry();
             var address = registry.ResolveAddress(typeof(MockNotification));
             var envelope = new NotificationEnvelope
             {

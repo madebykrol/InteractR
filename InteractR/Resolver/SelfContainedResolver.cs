@@ -15,8 +15,10 @@ public sealed class SelfContainedResolver : IResolver, IRegistrator
     private readonly IList<IMiddleware> _globalPipeline = new List<IMiddleware>();
     private readonly IList<INotificationInlet> _notificationInlets = new List<INotificationInlet>();
     private readonly IList<INotificationOutlet> _notificationOutlets = new List<INotificationOutlet>();
+    private IInbox _inbox;
+    private IOutbox _outbox;
 
-    public INotificationTypeRegistry NotificationTypeRegistry { get; } = new NotificationTypeRegistry();
+    public INotificationSubscriptionRegistry NotificationTypeRegistry { get; } = new NotificationSubscriptionRegistry();
 
     public IInteractor<TUseCase, TOutputPort> ResolveInteractor<TUseCase, TOutputPort>(TUseCase useCase) where TUseCase : IUseCase<TOutputPort>
         => (IInteractor<TUseCase, TOutputPort>)ResolveInteractor(typeof(IInteractor<TUseCase, TOutputPort>));
@@ -43,7 +45,7 @@ public sealed class SelfContainedResolver : IResolver, IRegistrator
 
     public IReadOnlyList<IMiddleware> ResolveGlobalMiddleware() => (IReadOnlyList<IMiddleware>)_globalPipeline ?? new List<IMiddleware>();
 
-    public IReadOnlyList<INotificationHandler<TNotification>> ResolveNotificationHandlers<TNotification>()
+    public IReadOnlyList<INotificationHandler<TNotification>> ResolveHandlersForNotification<TNotification>()
     {
         var notificationType = typeof(TNotification);
         if (!_notificationHandlers.ContainsKey(notificationType))
@@ -54,6 +56,11 @@ public sealed class SelfContainedResolver : IResolver, IRegistrator
         return _notificationHandlers[notificationType]
             .Select(x => (INotificationHandler<TNotification>)x)
             .ToList();
+    }
+
+    public THandler? ResolveNotificationHandler<TNotification, THandler>()
+    {
+        return (THandler?)_notificationHandlers.FirstOrDefault(x => x.Key == typeof(TNotification)).Value.FirstOrDefault(x => x is THandler);
     }
 
     public IReadOnlyList<INotificationOutlet> ResolveNotificationOutlets() => (IReadOnlyList<INotificationOutlet>)_notificationOutlets;
@@ -114,5 +121,25 @@ public sealed class SelfContainedResolver : IResolver, IRegistrator
     public void Register(IMiddleware middleware)
     {
         _globalPipeline.Add(middleware);
+    }
+
+    public IInbox ResolveNotificationInbox()
+    {
+        return _inbox;
+    }
+
+    public IOutbox ResolveNotificationOutbox()
+    {
+        return _outbox;
+    }
+
+    public void Register(IInbox inbox)
+    {
+        _inbox = inbox;
+    }
+
+    public void Register(IOutbox outbox)
+    {
+        _outbox = outbox;
     }
 }

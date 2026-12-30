@@ -13,7 +13,11 @@ public interface IResolver
 
     IReadOnlyList<IMiddleware<TUseCase>> ResolveMiddleware<TUseCase>();
     IReadOnlyList<IMiddleware> ResolveGlobalMiddleware();
-    IReadOnlyList<INotificationHandler<TNotification>> ResolveNotificationHandlers<TNotification>();
+    IReadOnlyList<INotificationHandler<TNotification>> ResolveHandlersForNotification<TNotification>();
+    THandler? ResolveNotificationHandler<TNotification, THandler>();
     IReadOnlyList<INotificationOutlet> ResolveNotificationOutlets();
     IReadOnlyList<INotificationInlet> ResolveNotificationInlets();
+
+    IInbox? ResolveNotificationInbox();
+    IOutbox? ResolveNotificationOutbox();
 }

@@ -2,10 +2,10 @@
 
 RabbitMQ transport for `InteractR` notifications.
 
-This package provides:
-- `RabbitMqNotificationOutlet` for publishing `NotificationEnvelope` messages to RabbitMQ
-- `RabbitMqNotificationInlet` for consuming RabbitMQ messages and forwarding them into the `Hub`
-- convention-based exchange, routing key, and queue naming based on `NotificationTypeRegistry`
+The RabbitMQ inlet and outlet are transport adapters registered with the hub at
+application startup. Application code uses `INotificationHub` to register
+handlers, open the adapters, and publish notifications; it does not call the
+adapters directly.
 
 ## Routing model
 
@@ -13,19 +13,24 @@ The transport follows InteractR's `NotificationAddress` model:
 - `Subject` -> RabbitMQ exchange
 - `Topic` -> RabbitMQ routing key
 
-The outlet publishes using the envelope:
+The hub resolves an address from the notification type. By default, the first
+word is the subject and the remaining words form the topic; a trailing `Event`
+or `Notification` is omitted. Subjects are lowercase and topics use lowercase
+dotted words. A `NotificationRoute` attribute can specify both explicitly.
+
+The outlet publishes using that address:
 - exchange = `Subject`
-- routing key = `Topic`, converted from `PascalCase` to dotted lowercase
+- routing key = `Topic`
 
 Examples:
-- `OrderCreatedEvent` -> `Subject = "Order"`, `Topic = "Created"`
-  - exchange: `Order`
+- `OrderCreatedEvent` -> `Subject = "order"`, `Topic = "created"`
+  - exchange: `order`
   - routing key: `created`
-- `UserPasswordResetNotification` -> `Subject = "UserPassword"`, `Topic = "Reset"`
-  - exchange: `UserPassword`
-  - routing key: `reset`
+- `UserPasswordResetNotification` -> `Subject = "user"`, `Topic = "password.reset"`
+  - exchange: `user`
+  - routing key: `password.reset`
 - `[NotificationRoute("Identity", "UserRegistered")]`
-  - exchange: `Identity`
+  - exchange: `identity`
   - routing key: `user.registered`
 
 ## Inlet subscription model
@@ -33,7 +38,11 @@ Examples:
 The inlet is convention-driven.
 
 It does **not** take explicit RabbitMQ subscription configuration per message type.
-Instead, it reads registered notification types from `INotificationTypeRegistry` and creates one queue/binding per discovered notification address.
+Instead, it reads notification subscriptions from `INotificationTypeRegistry`
+and creates a queue and binding for each subscribed notification type. Register
+handlers through `INotificationHub` before opening the inlets; registering a
+notification type or a handler instance with the resolver alone does not create
+a subscription.
 
 For each registered notification type, the inlet:
 1. resolves its `NotificationAddress`
@@ -41,13 +50,14 @@ For each registered notification type, the inlet:
 3. declares the exchange named by `Subject`
 4. binds the queue using the routing key derived from `Topic`
 
-Queue names are normalized to lowercase dotted segments.
+The subject is normalized to lowercase dotted segments and the topic uses its
+dotted routing key. `ClientName` is used as configured.
 
 Example:
 - `ClientName = "billing-service"`
-- notification address: `Subject = "Order"`, `Topic = "Created"`
+- notification address: `Subject = "order"`, `Topic = "created"`
 - queue name: `billing-service.order.created`
-- exchange: `Order`
+- exchange: `order`
 - routing key: `created`
 
 ## Options
@@ -84,77 +94,77 @@ var options = new RabbitMqNotificationOptions
 };
 ```
 
-## Publishing with the outlet
+## Using with `INotificationHub`
+
+Register the adapters with the resolver during composition. The hub opens them
+and routes inbound messages to registered handlers. This example configures
+both directions; a service may register only the adapters it needs.
 
 ```csharp
+using InteractR;
 using InteractR.Notifications;
 using InteractR.Notifications.RabbitMQ;
+using InteractR.Resolver;
 using Microsoft.Extensions.Logging.Abstractions;
 
-var outlet = new RabbitMqNotificationOutlet(
+var resolver = new SelfContainedResolver();
+resolver.Register<OrderCreatedEvent>(new OrderCreatedHandler());
+
+await using var outlet = new RabbitMqNotificationOutlet(
     options,
     NullLogger<RabbitMqNotificationOutlet>.Instance);
+await using var inlet = new RabbitMqNotificationInlet(
+    options,
+    NullLogger<RabbitMqNotificationInlet>.Instance,
+    resolver.NotificationTypeRegistry);
 
-await outlet.Open();
+resolver.Register((INotificationOutlet)outlet);
+resolver.Register((INotificationInlet)inlet);
 
-await outlet.Publish(new NotificationEnvelope
+INotificationHub hub = new Hub(
+    resolver,
+    resolver.NotificationTypeRegistry,
+    new HubOptions(),
+    NullLogger<Hub>.Instance);
+
+hub.RegisterHandler<OrderCreatedEvent, OrderCreatedHandler>();
+await hub.OpenInlets();
+await hub.OpenOutlets();
+```
+
+Keep the adapters alive for the lifetime of the application and dispose them
+when it shuts down. Consumers should remain running after opening inlets.
+
+Publish a notification through the hub:
+
+```csharp
+await hub.Publish(new OrderCreatedEvent { OrderId = "123" });
+```
+
+The hub invokes matching in-process handlers and sends the notification to
+registered outlets. Broker deliveries are routed back through the hub to
+matching handlers. A service that both publishes and subscribes can therefore
+handle its own notification more than once; handlers should account for
+duplicate deliveries.
+
+An example notification and handler:
+
+```csharp
+public sealed class OrderCreatedEvent
 {
-    MessageId = Guid.NewGuid().ToString("N"),
-    Subject = "Order",
-    Topic = "Created",
-    Payload = "{\"orderId\":\"123\"}",
-    Headers = new Dictionary<string, string>
+    public string OrderId { get; set; } = "";
+}
+
+public sealed class OrderCreatedHandler : INotificationHandler<OrderCreatedEvent>
+{
+    public Task<ENotificationResponse> Handle(
+        OrderCreatedEvent notification,
+        CancellationToken cancellationToken)
     {
-        ["tenant"] = "backend"
+        Console.WriteLine($"Order created: {notification.OrderId}");
+        return Task.FromResult(ENotificationResponse.Completed);
     }
-}, CancellationToken.None);
-```
-
-## Consuming with the inlet
-
-The inlet requires an `INotificationTypeRegistry` populated with notification subscriptions (notification + handler type).
-
-```csharp
-using InteractR.Notifications;
-using InteractR.Notifications.RabbitMQ;
-using Microsoft.Extensions.Logging.Abstractions;
-
-var typeRegistry = new NotificationTypeRegistry();
-typeRegistry.RegisterSubscription<OrderCreatedEvent, OrderCreatedHandler>();
-typeRegistry.RegisterSubscription<UserRegisteredIntegrationEvent, UserRegisteredIntegrationHandler>();
-
-var inlet = new RabbitMqNotificationInlet(
-    options,
-    NullLogger<RabbitMqNotificationInlet>.Instance,
-    typeRegistry);
-
-await inlet.Open(async envelope =>
-{
-    Console.WriteLine($"Received {envelope.Subject}/{envelope.Topic}");
-    return EInletResponse.Ack;
-});
-```
-
-## Using with `Hub`
-
-In a normal InteractR setup, the registry is usually populated as notification handlers are registered.
-For example, `SelfContainedResolver` registers notification types into its `NotificationTypeRegistry` when handlers are added.
-
-```csharp
-var resolver = new SelfContainedResolver();
-resolver.Register(new OrderCreatedHandler());
-resolver.Register(new UserRegisteredIntegrationHandler());
-
-resolver.Register(new RabbitMqNotificationOutlet(
-    options,
-    NullLogger<RabbitMqNotificationOutlet>.Instance));
-
-resolver.Register(new RabbitMqNotificationInlet(
-    options,
-    NullLogger<RabbitMqNotificationInlet>.Instance,
-    resolver.NotificationTypeRegistry));
-
-var hub = new Hub(resolver, resolver.NotificationTypeRegistry, new HubOptions());
+}
 ```
 
 ## Acknowledgment behavior

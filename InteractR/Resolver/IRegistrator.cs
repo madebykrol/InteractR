@@ -20,4 +20,7 @@ public interface IRegistrator
     void Register(INotificationOutlet outlet);
 
     void Register(IMiddleware middleware);
+
+    void Register(IInbox inbox);
+    void Register(IOutbox outbox);
 }

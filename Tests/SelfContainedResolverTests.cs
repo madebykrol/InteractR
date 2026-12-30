@@ -68,7 +68,7 @@ public class SelfContainedResolverTests
         var notificationHandler = Substitute.For<INotificationHandler<MockNotification>>();
         _resolver.Register(notificationHandler);
 
-        var handlers = _resolver.ResolveNotificationHandlers<MockNotification>();
+        var handlers = _resolver.ResolveHandlersForNotification<MockNotification>();
 
         Assert.That(handlers.Count, Is.EqualTo(1));
     }
@@ -79,7 +79,7 @@ public class SelfContainedResolverTests
         var notificationHandler = Substitute.For<INotificationHandler<MockNotification>>();
         _resolver.Register(notificationHandler);
 
-        var subscriptionTypes = _resolver.NotificationTypeRegistry.NotificationSubscriptionTypes();
+        var subscriptionTypes = _resolver.NotificationTypeRegistry.GetNotificationSubscriptionTypes();
 
         Assert.That(subscriptionTypes, Does.Contain(typeof(MockNotification)));
     }

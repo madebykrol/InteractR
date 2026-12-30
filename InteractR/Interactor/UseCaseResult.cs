@@ -2,8 +2,14 @@
 
 namespace InteractR.Interactor;
 
-public class UseCaseResult(bool success, List<IUseCaseFailure> failures = default)
+public class UseCaseResult
 {
-    public bool Success { get; } = success;
-    public IReadOnlyList<IUseCaseFailure> Failures { get; } = failures;
+    public UseCaseResult(bool success, IEnumerable<IUseCaseFailure>? failures = null)
+    {
+        Success = success;
+        Failures = failures ?? [];
+    }
+
+    public bool Success { get; }
+    public IEnumerable<IUseCaseFailure> Failures { get; }
 }

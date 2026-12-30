@@ -24,6 +24,24 @@ public class RabbitMqNotificationTransportTests
         }
     }
 
+    [TestFixture]
+    public class RabbitMqNotificationInletLifecycleTests
+    {
+        [Test]
+        public async Task Open_Throws_When_Inlet_Has_Been_Disposed()
+        {
+            var inlet = new RabbitMqNotificationInlet(
+                new RabbitMqNotificationOptions(),
+                NullLogger<RabbitMqNotificationInlet>.Instance,
+                new NotificationSubscriptionRegistry());
+
+            await inlet.DisposeAsync();
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await inlet.Open(_ => Task.FromResult(EInletResponse.Ack)));
+        }
+    }
+
     [Test]
     public async Task Outlet_Publishes_Envelope_To_RabbitMq()
     {
@@ -87,7 +105,7 @@ public class RabbitMqNotificationTransportTests
     [Test]
     public async Task Inlet_Consumes_Message_And_Forwards_Envelope_To_Ingress()
     {
-        var registry = new NotificationTypeRegistry();
+        var registry = new NotificationSubscriptionRegistry();
         registry.RegisterSubscription<XqzInletOrderCreatedEvent, XqzInletOrderCreatedHandler>();
 
         var address = registry.ResolveAddress(typeof(XqzInletOrderCreatedEvent));
@@ -147,6 +165,149 @@ public class RabbitMqNotificationTransportTests
         });
 
         await DeleteTopologyAsync(queueName, address.Subject);
+    }
+
+    [Test]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Maintainability",
+        "CA1506",
+        Justification = "This integration test exercises the complete RabbitMQ inlet shutdown path.")]
+    public async Task Inlet_Dispose_Waits_For_Active_Callback_To_Finish()
+    {
+        var registry = new NotificationSubscriptionRegistry();
+        registry.RegisterSubscription<XqzInletOrderCreatedEvent, XqzInletOrderCreatedHandler>();
+
+        var address = registry.ResolveAddress(typeof(XqzInletOrderCreatedEvent));
+        var clientName = $"inlet-drain-{Guid.NewGuid():N}";
+        var queueName = CreateQueueName(clientName, address.Subject, address.Topic);
+        var routingKey = CreateRouteKeyFromTopic(address.Topic);
+        var callbackStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCallback = new TaskCompletionSource<EInletResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackCount = 0;
+        var inlet = new RabbitMqNotificationInlet(
+            CreateOptions(clientName),
+            NullLogger<RabbitMqNotificationInlet>.Instance,
+            registry);
+        Task? disposeTask = null;
+
+        try
+        {
+            await inlet.Open(async _ =>
+            {
+                Interlocked.Increment(ref callbackCount);
+                callbackStarted.TrySetResult(true);
+                return await releaseCallback.Task;
+            });
+
+            await using var publishConnection = await CreateFactory().CreateConnectionAsync();
+            await using var publishChannel = await publishConnection.CreateChannelAsync();
+            await publishChannel.ExchangeDeclarePassiveAsync(address.Subject);
+            await publishChannel.QueueDeclarePassiveAsync(queueName);
+            await publishChannel.BasicPublishAsync(
+                address.Subject,
+                routingKey,
+                false,
+                new BasicProperties(),
+                Encoding.UTF8.GetBytes("{\"value\":84}"));
+
+            await callbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var queuedPayload = "{\"value\":85}";
+            await publishChannel.BasicPublishAsync(
+                address.Subject,
+                routingKey,
+                false,
+                new BasicProperties(),
+                Encoding.UTF8.GetBytes(queuedPayload));
+
+            disposeTask = inlet.DisposeAsync().AsTask();
+            Assert.That(disposeTask.IsCompleted, Is.False);
+
+            releaseCallback.TrySetResult(EInletResponse.Ack);
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var queuedMessage = await WaitForMessageAsync(
+                () => publishChannel.BasicGetAsync(queueName, false));
+            Assert.Multiple(() =>
+            {
+                Assert.That(callbackCount, Is.EqualTo(1));
+                Assert.That(queuedMessage, Is.Not.Null);
+                Assert.That(
+                    Encoding.UTF8.GetString(queuedMessage!.Body.ToArray()),
+                    Is.EqualTo(queuedPayload));
+            });
+            await publishChannel.BasicAckAsync(queuedMessage!.DeliveryTag, multiple: false);
+        }
+        finally
+        {
+            releaseCallback.TrySetResult(EInletResponse.Ack);
+            if (disposeTask is null)
+            {
+                await inlet.DisposeAsync();
+            }
+            else
+            {
+                await disposeTask;
+            }
+
+            await DeleteTopologyAsync(queueName, address.Subject);
+        }
+    }
+
+    [Test]
+    public async Task Inlet_Cancellation_Requeues_Unacknowledged_InFlight_Message()
+    {
+        var registry = new NotificationSubscriptionRegistry();
+        registry.RegisterSubscription<XqzInletOrderCreatedEvent, XqzInletOrderCreatedHandler>();
+
+        var address = registry.ResolveAddress(typeof(XqzInletOrderCreatedEvent));
+        var clientName = $"inlet-cancel-{Guid.NewGuid():N}";
+        var queueName = CreateQueueName(clientName, address.Subject, address.Topic);
+        var routingKey = CreateRouteKeyFromTopic(address.Topic);
+        var payload = "{\"value\":84}";
+        var callbackStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellationSource = new CancellationTokenSource();
+        var inlet = new RabbitMqNotificationInlet(
+            CreateOptions(clientName),
+            NullLogger<RabbitMqNotificationInlet>.Instance,
+            registry);
+
+        try
+        {
+            await inlet.Open(async _ =>
+            {
+                callbackStarted.TrySetResult(true);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationSource.Token);
+                return EInletResponse.Ack;
+            }, cancellationSource.Token);
+
+            await using var publishConnection = await CreateFactory().CreateConnectionAsync();
+            await using var publishChannel = await publishConnection.CreateChannelAsync();
+            await publishChannel.ExchangeDeclarePassiveAsync(address.Subject);
+            await publishChannel.QueueDeclarePassiveAsync(queueName);
+            await publishChannel.BasicPublishAsync(
+                address.Subject,
+                routingKey,
+                false,
+                new BasicProperties(),
+                Encoding.UTF8.GetBytes(payload));
+
+            await callbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            cancellationSource.Cancel();
+            await inlet.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+            var redeliveredMessage = await WaitForMessageAsync(
+                () => publishChannel.BasicGetAsync(queueName, false));
+
+            Assert.That(redeliveredMessage, Is.Not.Null);
+            Assert.That(Encoding.UTF8.GetString(redeliveredMessage!.Body.ToArray()), Is.EqualTo(payload));
+            await publishChannel.BasicAckAsync(redeliveredMessage.DeliveryTag, multiple: false);
+        }
+        finally
+        {
+            cancellationSource.Cancel();
+            await inlet.DisposeAsync();
+            await DeleteTopologyAsync(queueName, address.Subject);
+        }
     }
 
     private RabbitMqNotificationOptions CreateOptions(string clientName)

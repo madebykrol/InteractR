@@ -30,12 +30,30 @@ internal sealed class Program
         var hub = new Hub(
             resolver,
             resolver.NotificationTypeRegistry,
+            new NotificationMetaDataMap(),
             new HubOptions(),
+            new SystemTextJsonNotificationSerializer(),
             loggerFactory.CreateLogger<Hub>());
 
         await hub.OpenOutlets();
 
-        await Publish(hub, args);
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await Publish(hub, args);
+                await Task.Delay(1000); // Add a delay to prevent tight loop
+            }
+        });
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Console.CancelKeyPress += (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            completion.TrySetResult();
+        };
+
+        await completion.Task;
     }
 
     private static async Task Publish(Hub hub, string[] args)

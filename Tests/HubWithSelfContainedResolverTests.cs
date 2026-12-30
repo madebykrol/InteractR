@@ -1,5 +1,6 @@
 using System.Threading;
 using InteractR.Interactor;
+using InteractR.Notifications;
 using InteractR.Resolver;
 using InteractR.Tests.Mocks;
 using Microsoft.Extensions.Logging;
@@ -21,7 +22,7 @@ public class HubWithSelfContainedResolverTests
     {
         _handlerResolver = new SelfContainedResolver();
         _logger = Substitute.For<ILogger<Hub>>();
-        _interactorHub = new Hub(_handlerResolver, _handlerResolver.NotificationTypeRegistry, new HubOptions(), _logger);
+        _interactorHub = new Hub(_handlerResolver, _handlerResolver.NotificationTypeRegistry, new NotificationMetaDataMap(), new HubOptions(), _logger);
     }
 
     [Test]

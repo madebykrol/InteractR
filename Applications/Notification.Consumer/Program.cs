@@ -13,7 +13,7 @@ internal sealed class Program
         using var loggerFactory = LoggerFactory.Create(builder => builder.AddSimpleConsole());
 
         var resolver = new SelfContainedResolver();
-        resolver.Register<OrderPlacedNotification>(new OrderPlacedHandler(loggerFactory.CreateLogger<OrderPlacedHandler>()));
+        resolver.Register(new OrderPlacedHandler(loggerFactory.CreateLogger<OrderPlacedHandler>()));
 
         await using var inlet = new RabbitMqNotificationInlet(
             new RabbitMqNotificationOptions
@@ -24,21 +24,40 @@ internal sealed class Program
                 ClientName = "notification-consumer",
                 Durable = true
             },
-            loggerFactory.CreateLogger<RabbitMqNotificationInlet>(),
-            resolver.NotificationTypeRegistry);
+            loggerFactory.CreateLogger<RabbitMqNotificationInlet>());
 
-        resolver.Register((INotificationInlet)inlet);
+        resolver.Register(inlet);
+
+        var registry = new NotificationSubscriptionRegistry();
+        registry.RegisterSubscription<OrderPlacedNotification, OrderPlacedHandler>();
 
         var hub = new Hub(
             resolver,
-            resolver.NotificationTypeRegistry,
+            registry,
+            new NotificationMetaDataMap(),
             new HubOptions(),
+            new SystemTextJsonNotificationSerializer(),
             loggerFactory.CreateLogger<Hub>());
 
-        hub.RegisterHandler<OrderPlacedNotification, OrderPlacedHandler>();
+
+
         await hub.OpenInlets();
 
         Console.WriteLine("Subscribed to OrderPlaced. Press Ctrl+C to exit.");
+
+
+        // we need to start receiving notifications from the inlet.
+        // this needs to run continuously to process incoming notifications.
+        // we can start a background task to continuously dispatch pending notifications.
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await hub.DispatchPendingNotifications();
+                await Task.Delay(100); // small delay to prevent tight loop
+            }
+        });
+
 
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -72,6 +91,8 @@ internal sealed class OrderPlacedHandler : INotificationHandler<OrderPlacedNotif
             "Received OrderPlaced notification. OrderId={OrderId}, PlacedAtUtc={PlacedAtUtc}",
             notification.OrderId,
             notification.PlacedAtUtc);
+
+        Console.WriteLine($"Received OrderPlaced notification. OrderId={notification.OrderId}, PlacedAtUtc={notification.PlacedAtUtc}");
 
         return Task.FromResult(ENotificationResponse.Completed);
     }

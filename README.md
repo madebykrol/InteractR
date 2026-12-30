@@ -70,6 +70,7 @@ resolver.Register(new GreetUseCaseInteractor());
 var hub = new Hub(
     resolver,
     resolver.NotificationTypeRegistry,
+    new NotificationMetaDataMap(),
     new HubOptions(),
     loggerFactory.CreateLogger<Hub>());
 var output = new ConsoleOutput();
@@ -175,8 +176,7 @@ public sealed class BrokerInlet : INotificationInlet
 {
     public Task Open(
         Func<NotificationEnvelope, Task<EInletResponse>> ingress,
-        CancellationToken cancellationToken = default,
-        EProcessingStrategy strategy = EProcessingStrategy.Sequential)
+        CancellationToken cancellationToken = default)
     {
         // Example broker callback when receiving message:
         // var envelope = new NotificationEnvelope {

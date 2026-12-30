@@ -28,8 +28,4 @@ public interface INotificationOutlet
     /// <param name="notification">Published notification with message ID and origin</param>
     /// <param name="cancellationToken">Cancellation token</param>
     Task Publish(NotificationEnvelope notification, CancellationToken cancellationToken);
-
 }
-
-
-

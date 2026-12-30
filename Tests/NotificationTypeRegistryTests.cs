@@ -9,12 +9,12 @@ namespace InteractR.Tests;
 [TestFixture]
 public class NotificationTypeRegistryTests
 {
-    private NotificationTypeRegistry _registry;
+    private NotificationSubscriptionRegistry _registry;
 
     [SetUp]
     public void Setup()
     {
-        _registry = new NotificationTypeRegistry();
+        _registry = new NotificationSubscriptionRegistry();
     }
 
     [Test]
@@ -92,7 +92,7 @@ public class NotificationTypeRegistryTests
     {
         _registry.Register<OrderPlacedEvent>();
 
-        var subscriptionTypes = _registry.NotificationSubscriptionTypes();
+        var subscriptionTypes = _registry.GetNotificationSubscriptionTypes();
 
         Assert.That(subscriptionTypes, Is.Empty);
     }
@@ -102,7 +102,7 @@ public class NotificationTypeRegistryTests
     {
         _registry.RegisterSubscription<OrderPlacedEvent, OrderPlacedEventHandler>();
 
-        var subscriptionTypes = _registry.NotificationSubscriptionTypes();
+        var subscriptionTypes = _registry.GetNotificationSubscriptionTypes();
 
         Assert.That(subscriptionTypes, Does.Contain(typeof(OrderPlacedEvent)));
     }

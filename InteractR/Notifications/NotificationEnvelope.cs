@@ -20,7 +20,7 @@ public class NotificationEnvelope
     /// <summary>
     /// The actual notification payload
     /// </summary>
-    public object Payload { get; set; }
+    public string Payload { get; set; }
     
     /// <summary>
     /// Represents the wide area of knowledge, the domain. In RabbitMQ this translates to an Exchange.
