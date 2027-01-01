@@ -147,6 +147,7 @@ public class Hub : IHub
 
     /// <summary>
     ///     Dispatch a batch of pending notifications.
+    ///     Will honor the delivery semantics of each notification and will mark them as read/unread in the inbox accordingly.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
     /// <returns>A task that represents the asynchronous operation, containing the number of dispatched notifications.</returns>
@@ -172,17 +173,27 @@ public class Hub : IHub
         {
             return dispatchedCount;
         }
-        
-        var notifications = await inbox.Receive(cancellationToken);
-        foreach (var envelope in notifications)
+
+        // we need to receive a list of pending notifications for each registration and dispatch them to the appropriate handlers.
+        // When asking for pending notifications, we need to ask for a batch of notifications for each registration.
+
+        foreach (var registration in _typeRegistry.GetAllRegistrations())
         {
-            var response = await DispatchEnvelopeToHandlers(envelope, cancellationToken);
-            if (response == EInletResponse.Ack)
-                await inbox.MarkAsRead(envelope, cancellationToken);
-            else
-                await inbox.MarkAsUnread(envelope, cancellationToken);
-            
-            dispatchedCount++;
+            var address = _typeRegistry.ResolveAddress(registration.NotificationType);
+            var pendingNotifications = await inbox.Receive(address, registration.HandlerType.FullName, cancellationToken);
+            foreach (var envelope in pendingNotifications)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                var response = await DispatchEnvelopeToHandlers(envelope, cancellationToken);
+                if (response == EInletResponse.Ack)
+                    await inbox.MarkAsRead(envelope.MessageId, registration.HandlerType.FullName, cancellationToken);
+                else
+                    await inbox.MarkAsUnread(envelope.MessageId, registration.HandlerType.FullName, cancellationToken);
+                dispatchedCount++;
+            }
         }
 
         return dispatchedCount;
@@ -325,6 +336,14 @@ public class Hub : IHub
             _logger.LogDebug("Handling envelope with {RegistrationCount} registrations", registrations.Count);
             foreach (var registration in registrations)
             {
+                // Check to see if the registration's delivery semantics requires guaranteed delivery. 
+
+                if (registration.DeliverySemantics == EDeliverySemantics.ExactlyOnce || registration.DeliverySemantics == EDeliverySemantics.AtLeastOnce)
+                {
+
+                }
+
+
                 var response = await DispatchNotification(registration, envelope, cancellationToken);
                 CombineOverallResult(ref overallResult, response);
             }

@@ -262,7 +262,7 @@ public class HubTests
         resolver.ResolveHandlersForNotification<MockNotification>()
             .Returns(new INotificationHandler<MockNotification>[] { handler });
         inbox.GetPendingCount(Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
-        inbox.Receive(Arg.Any<CancellationToken>())
+        inbox.ReceivePending(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<NotificationEnvelope>>(new[] { envelope }));
 
         var hub = new Hub(resolver, typeRegistry, new NotificationMetaDataMap(), new HubOptions(), _logger);
